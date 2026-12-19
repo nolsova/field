@@ -14,18 +14,22 @@ export async function onRequestGet(context) {
 
     const boards = await Promise.all(
       boardRows.results.map(async (board) => {
+        // Counts images placed on the board on their own PLUS images in
+        // sets placed on the board as a whole (schema-v6 set_boards).
         const countRow = await env.DB.prepare(
-          `SELECT COUNT(*) as count FROM image_boards WHERE board_id = ?`
-        ).bind(board.id).first();
+          `SELECT COUNT(*) as count FROM images
+           WHERE id IN (SELECT image_id FROM image_boards WHERE board_id = ?)
+              OR set_id IN (SELECT set_id FROM set_boards WHERE board_id = ?)`
+        ).bind(board.id, board.id).first();
 
         // Grab up to 4 of the most recently added images for the cover mosaic
         const coverRows = await env.DB.prepare(
-          `SELECT images.r2_key FROM images
-           JOIN image_boards ON images.id = image_boards.image_id
-           WHERE image_boards.board_id = ?
-           ORDER BY images.uploaded_at DESC
+          `SELECT r2_key FROM images
+           WHERE id IN (SELECT image_id FROM image_boards WHERE board_id = ?)
+              OR set_id IN (SELECT set_id FROM set_boards WHERE board_id = ?)
+           ORDER BY uploaded_at DESC
            LIMIT 4`
-        ).bind(board.id).all();
+        ).bind(board.id, board.id).all();
 
         return {
           ...board,

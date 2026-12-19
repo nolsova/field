@@ -6,6 +6,9 @@
 //   ?tag=TAG_NAME     — filter by tag (within board if board also set)
 //
 // Returns each image with its tags, board memberships, and file URL.
+// Also returns "sets": the groups those images belong to (see sets.js).
+// Images in a set still appear in "images" (with set_id filled in), so
+// older code that ignores "sets" keeps working exactly as before.
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -18,23 +21,26 @@ export async function onRequestGet(context) {
 
     if (boardFilter && tagFilter) {
       // Filter by both board AND tag
-      images = await env.DB.prepare(`
-        SELECT DISTINCT images.* FROM images
-        JOIN image_boards ON images.id = image_boards.image_id
-        JOIN image_tags ON images.id = image_tags.image_id
-        JOIN tags ON image_tags.tag_id = tags.id
-        WHERE image_boards.board_id = ?
-          AND tags.name = ?
-        ORDER BY images.uploaded_at DESC
-      `).bind(boardFilter, tagFilter.toLowerCase()).all();
-    } else if (boardFilter) {
-      // Filter by board only
+      // "On the board" means: placed there on its own (image_boards) OR
+      // part of a set that's placed there as a whole (set_boards).
       images = await env.DB.prepare(`
         SELECT images.* FROM images
-        JOIN image_boards ON images.id = image_boards.image_id
-        WHERE image_boards.board_id = ?
+        WHERE (images.id IN (SELECT image_id FROM image_boards WHERE board_id = ?)
+               OR images.set_id IN (SELECT set_id FROM set_boards WHERE board_id = ?))
+          AND images.id IN (SELECT image_tags.image_id FROM image_tags
+                            JOIN tags ON image_tags.tag_id = tags.id
+                            WHERE tags.name = ?)
         ORDER BY images.uploaded_at DESC
-      `).bind(boardFilter).all();
+      `).bind(boardFilter, boardFilter, tagFilter.toLowerCase()).all();
+    } else if (boardFilter) {
+      // Filter by board only
+      // Placed on the board on its own, OR in a set that's on the board
+      images = await env.DB.prepare(`
+        SELECT images.* FROM images
+        WHERE images.id IN (SELECT image_id FROM image_boards WHERE board_id = ?)
+           OR images.set_id IN (SELECT set_id FROM set_boards WHERE board_id = ?)
+        ORDER BY images.uploaded_at DESC
+      `).bind(boardFilter, boardFilter).all();
     } else if (tagFilter) {
       // Filter by tag only
       images = await env.DB.prepare(`
@@ -55,13 +61,20 @@ export async function onRequestGet(context) {
     // two queries per image), then group them by image id in memory.
     // Workers limit how many subrequests (including D1 queries) one request
     // can make, so a per-image loop breaks as the library grows.
-    const [tagLinks, boardLinks] = await Promise.all([
+    const [tagLinks, boardLinks, setRows, setBoardLinks] = await Promise.all([
       env.DB.prepare(
         `SELECT image_tags.image_id, tags.name FROM image_tags
          JOIN tags ON tags.id = image_tags.tag_id`
       ).all(),
       env.DB.prepare(
         `SELECT image_id, board_id FROM image_boards`
+      ).all(),
+      // Sets (schema-v6): every set, plus which boards each set is on
+      env.DB.prepare(
+        `SELECT id, cover_image_id, created_at FROM sets`
+      ).all(),
+      env.DB.prepare(
+        `SELECT set_id, board_id FROM set_boards`
       ).all(),
     ]);
 
@@ -90,7 +103,37 @@ export async function onRequestGet(context) {
       url: `/api/file/${img.r2_key}?v=${img.updated_at || img.uploaded_at}`,
     }));
 
-    return new Response(JSON.stringify({ images: results }), {
+    // Build the list of sets that have images in THIS response.
+    // image_ids keeps the same newest-first order as the images list.
+    // The grid shows each set as one tile using cover_image_id.
+    const membersBySet = new Map();
+    for (const img of results) {
+      if (!img.set_id) continue;
+      if (!membersBySet.has(img.set_id)) membersBySet.set(img.set_id, []);
+      membersBySet.get(img.set_id).push(img.id);
+    }
+    const boardsBySet = new Map();
+    for (const row of setBoardLinks.results) {
+      if (!boardsBySet.has(row.set_id)) boardsBySet.set(row.set_id, []);
+      boardsBySet.get(row.set_id).push(row.board_id);
+    }
+    const sets = [];
+    for (const s of setRows.results) {
+      const imageIds = membersBySet.get(s.id);
+      if (!imageIds) continue; // none of its images are in this (filtered) view
+      sets.push({
+        id: s.id,
+        // If the cover isn't in this view (or was deleted), fall back to
+        // the newest image of the set that IS here. Nothing is saved;
+        // this only affects what's shown.
+        cover_image_id: imageIds.includes(s.cover_image_id) ? s.cover_image_id : imageIds[0],
+        image_ids: imageIds,
+        boards: boardsBySet.get(s.id) || [],
+        created_at: s.created_at,
+      });
+    }
+
+    return new Response(JSON.stringify({ images: results, sets }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

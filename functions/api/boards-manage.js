@@ -49,7 +49,9 @@ export async function onRequestPost(context) {
       if (!id) return json({ error: "id required" }, 400);
       // ⚠️ Deletes the board and all image_boards associations.
       // Images themselves are NOT deleted — they just become unassigned.
+      // Sets on this board are taken off it too (the sets and their images stay).
       await env.DB.prepare(`DELETE FROM image_boards WHERE board_id = ?`).bind(id).run();
+      await env.DB.prepare(`DELETE FROM set_boards WHERE board_id = ?`).bind(id).run();
       await env.DB.prepare(`DELETE FROM boards WHERE id = ?`).bind(id).run();
       return json({ success: true });
     }
