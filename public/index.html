@@ -205,6 +205,70 @@
   .tile.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
   .tile.selected .select-badge { background: var(--accent); border-color: var(--accent); }
 
+  /* ===== Sets (schema-v6) =====
+     A set shows as ONE tile: its cover image, a small stack badge in the
+     top-left (top-right is taken by the select badge), and a faint edge
+     peeking out behind it so it reads as "more than one image". */
+  .tile.set-tile { overflow: visible; box-shadow: 3px -3px 0 0 rgba(232,230,225,0.45); }
+  .tile.set-tile img { border-radius: 3px; }
+  .set-badge {
+    position: absolute; top: 6px; left: 6px; z-index: 4;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 7px; border-radius: 100px;
+    background: rgba(12,12,13,0.8); color: var(--text);
+    font-size: 11px; font-weight: 600; pointer-events: none;
+  }
+  /* Desktop: an opened set's tiles are outlined in the accent colour */
+  .tile.set-open { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .set-chip {
+    position: absolute; top: 8px; left: 8px; z-index: 4; pointer-events: none;
+    padding: 3px 8px; border-radius: 100px; font-size: 11px; font-weight: 600;
+    background: rgba(12,12,13,0.8); color: var(--text);
+  }
+  .set-chip.cover { background: var(--accent); color: var(--bg); }
+  .set-tile-btn {
+    position: absolute; z-index: 4; height: 28px; padding: 0 10px;
+    border-radius: 100px; border: 1px solid rgba(255,255,255,0.15);
+    background: rgba(12,12,13,0.8); color: var(--text);
+    font-size: 12px; font-family: inherit; cursor: pointer;
+  }
+  .set-tile-btn:hover { border-color: var(--accent); }
+  .set-tile-btn.top-right { top: 6px; right: 6px; }
+  .set-tile-btn.bottom-left { bottom: 6px; left: 6px; }
+  .set-tile-btn.bottom-right { bottom: 6px; right: 6px; }
+
+  /* Phone: an opened set fills the screen */
+  #setSheet {
+    position: fixed; inset: 0; z-index: 80; display: none;
+    flex-direction: column; background: var(--bg);
+  }
+  #setSheet.open { display: flex; }
+  .set-sheet-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 6px 6px 16px; border-bottom: 1px solid var(--border);
+  }
+  .set-sheet-head h3 { flex: 1; margin: 0; font-weight: 400; font-size: 15px; color: var(--text-dim); }
+  .set-sheet-close {
+    width: 44px; height: 44px; border: 0; background: none; color: var(--text);
+    font-size: 22px; cursor: pointer;
+  }
+  .set-sheet-list {
+    flex: 1; overflow-y: auto; padding: 4px 4px 16px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .set-sheet-item img { width: 100%; display: block; border-radius: 3px; }
+  .set-sheet-item .set-sheet-actions { padding: 8px 8px 0; }
+  .set-sheet-cover-chip {
+    display: inline-flex; align-items: center; height: 32px; padding: 0 12px;
+    border-radius: 100px; background: var(--accent); color: var(--bg); font-size: 12px;
+  }
+  .set-sheet-foot {
+    display: flex; gap: 8px; padding: 12px 16px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg-elevated); border-top: 1px solid var(--border);
+  }
+  .set-sheet-foot .btn { flex: 1; height: 44px; }
+
   #bulkActionBar {
     position: fixed;
     left: 0;
@@ -1202,6 +1266,19 @@
   <div class="bulk-action-buttons">
     <button class="btn" id="bulkAddTagsBtn">add tags</button>
     <button class="btn" id="bulkAddBoardBtn">add to board</button>
+    <button class="btn primary" id="bulkMakeSetBtn">make set</button>
+  </div>
+</div>
+
+<!-- Phone view of an opened set (desktop opens sets inside the grid instead) -->
+<div id="setSheet" role="dialog" aria-modal="true" aria-labelledby="setSheetTitle">
+  <div class="set-sheet-head">
+    <h3 id="setSheetTitle">set</h3>
+    <button class="set-sheet-close" id="setSheetClose" aria-label="close set">&times;</button>
+  </div>
+  <div class="set-sheet-list" id="setSheetList"></div>
+  <div class="set-sheet-foot">
+    <button class="btn" id="setSheetUngroup">ungroup</button>
   </div>
 </div>
 
@@ -1439,6 +1516,8 @@
   let allTagsSeen = new Set();
   let activeFilters = new Set();
   let currentImages = [];
+  let currentSets = [];          // sets returned by /api/images (see sets.js)
+  const expandedSets = new Set(); // desktop: ids of sets currently opened in the grid
   let currentView = 'grid'; // 'grid' | 'boards' | 'board-detail'
   let currentBoardId = null;
   let currentBoardTagFilter = null;
@@ -1620,6 +1699,7 @@
     const res = await fetch(url);
     const data = await res.json();
     const allImages = data.images || [];
+    currentSets = data.sets || [];
 
     if (!boardId) {
       allImages.forEach((img) => img.tags.forEach((t) => allTagsSeen.add(t)));
@@ -1656,6 +1736,118 @@
     masonryTimers.set(targetGrid, setTimeout(() => runMasonry(targetGrid, animate), 60));
   }
 
+  // ===== Sets: helpers =====
+  // Phone layout = under 700px wide, the same point where the grid drops to 3 columns
+  const phoneQuery = window.matchMedia('(max-width: 699px)');
+
+  // Turns the flat image list into what the grid shows: standalone images,
+  // plus ONE entry per set (placed where its newest image would have been).
+  // A set with only 1 image visible (e.g. after a tag filter) is shown as a
+  // normal single image, since there's nothing to group.
+  function buildGridItems(images) {
+    const setsById = new Map(currentSets.map((s) => [s.id, s]));
+    const visibleBySet = new Map();
+    images.forEach((img) => {
+      if (!img.set_id || !setsById.has(img.set_id)) return;
+      if (!visibleBySet.has(img.set_id)) visibleBySet.set(img.set_id, []);
+      visibleBySet.get(img.set_id).push(img);
+    });
+    const placed = new Set();
+    const items = [];
+    images.forEach((img) => {
+      const members = img.set_id ? visibleBySet.get(img.set_id) : null;
+      if (!members || members.length < 2) { items.push({ type: 'image', img }); return; }
+      if (placed.has(img.set_id)) return;
+      placed.add(img.set_id);
+      const set = setsById.get(img.set_id);
+      const cover = members.find((m) => m.id === set.cover_image_id) || members[0];
+      // Cover first, then the rest in their usual newest-first order
+      const ordered = [cover, ...members.filter((m) => m.id !== cover.id)];
+      items.push({ type: 'set', set, members: ordered });
+    });
+    return items;
+  }
+
+  // Sends one action to /api/sets. Throws with the server's message if it fails.
+  async function setsAction(body) {
+    const res = await fetch('/api/sets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey || '' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) throw new Error(data.error || `request failed (${res.status})`);
+    return data;
+  }
+
+  // Reloads whichever grid is on screen (keeps a board's tag filter)
+  async function refreshCurrentGrid() {
+    if (currentView === 'board-detail') await loadBoardDetail();
+    else await loadImages();
+  }
+
+  function activeGrid() {
+    return currentView === 'board-detail' ? boardGrid : grid;
+  }
+
+  // Opens the full-size viewer on a given image, stepping through the whole list
+  function openViewerAt(imageId) {
+    viewerList = currentImages;
+    viewerIndex = Math.max(0, currentImages.findIndex((i) => i.id === imageId));
+    renderViewerSlide();
+    viewerBackdrop.classList.add('open');
+  }
+
+  function makeStackIcon(size = 12) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', size); svg.setAttribute('height', size);
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
+    ['M12 3l9 5-9 5-9-5z', 'M3 13l9 5 9-5'].forEach((d) => {
+      const path = document.createElementNS(ns, 'path'); path.setAttribute('d', d); svg.appendChild(path);
+    });
+    return svg;
+  }
+
+  // A small button that sits on top of a tile. stopPropagation keeps the
+  // click from also opening the image viewer underneath it.
+  function makeTileButton(label, position, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `set-tile-btn ${position}`;
+    btn.textContent = label;
+    btn.addEventListener('click', (e) => { e.stopPropagation(); onClick(btn); });
+    return btn;
+  }
+
+  async function changeCover(setId, imageId, btn) {
+    btn.disabled = true;
+    try {
+      await setsAction({ action: 'set_cover', id: setId, image_id: imageId });
+      await refreshCurrentGrid();
+    } catch (err) {
+      btn.disabled = false;
+      alert(`couldn't change the cover: ${err.message}`);
+    }
+  }
+
+  // Ungroup = the set goes away, its images stay and return to the grid.
+  // Nothing is deleted, so a simple confirm is enough.
+  async function ungroupSet(setId, count) {
+    if (!confirm(`ungroup this set? its ${count} images will go back into the grid on their own. no images are deleted.`)) return false;
+    try {
+      await setsAction({ action: 'ungroup', id: setId });
+      expandedSets.delete(setId);
+      await refreshCurrentGrid();
+      return true;
+    } catch (err) {
+      alert(`couldn't ungroup: ${err.message}`);
+      return false;
+    }
+  }
+
   function renderGrid(images, targetGrid) {
     if (images.length === 0) {
       targetGrid.style.height = '';
@@ -1664,11 +1856,13 @@
     }
     targetGrid.innerHTML = '';
     const frag = document.createDocumentFragment();
-    images.forEach((img, idx) => {
+
+    // Builds one tile showing one image. Every tile in the grid, set or
+    // not, is made here so the masonry layout treats them all the same.
+    const makeTile = (img) => {
       const tile = document.createElement('div');
       tile.className = 'tile';
       tile.dataset.id = img.id;
-      if (selectedIds.has(img.id)) tile.classList.add('selected');
       const imgEl = document.createElement('img');
       imgEl.src = img.url;
       imgEl.alt = img.filename;
@@ -1676,30 +1870,85 @@
       tile.appendChild(imgEl);
 
       // Selection badge — present for every tile but only visible while
-      // body.select-mode is active (see CSS). Filled + checkmark when
-      // this tile is in the current selection.
+      // body.select-mode is active (see CSS).
       const badge = document.createElement('div');
       badge.className = 'select-badge';
-      badge.textContent = selectedIds.has(img.id) ? '✓' : '';
       tile.appendChild(badge);
 
-      tile.addEventListener('click', () => {
-        if (selectMode) {
-          toggleTileSelection(img.id, tile, badge);
-          return;
-        }
-        viewerIndex = idx;
-        viewerList = currentImages;
-        renderViewerSlide();
-        viewerBackdrop.classList.add('open');
-      });
       // Each image load schedules a debounced re-layout.
       // 60ms debounce means if 10 images load within 60ms of each other
       // (very common on fast connections), masonry only runs ONCE after
       // the last one — not 10 times. No animation on re-layouts since
       // tiles are already visible.
       imgEl.addEventListener('load', () => scheduleMasonry(targetGrid, false), { once: true });
-      frag.appendChild(tile);
+      return { tile, badge };
+    };
+
+    buildGridItems(images).forEach((item) => {
+      // ----- a standalone image: same behaviour as before sets existed -----
+      if (item.type === 'image') {
+        const { img } = item;
+        const { tile, badge } = makeTile(img);
+        if (selectedIds.has(img.id)) { tile.classList.add('selected'); badge.textContent = '✓'; }
+        tile.addEventListener('click', () => {
+          if (selectMode) { toggleTileSelection(img.id, tile, badge); return; }
+          openViewerAt(img.id);
+        });
+        frag.appendChild(tile);
+        return;
+      }
+
+      // ----- a set -----
+      const { set, members } = item;
+      const count = members.length;
+      const memberIds = members.map((m) => m.id);
+      const open = expandedSets.has(set.id) && !phoneQuery.matches && !selectMode;
+
+      if (!open) {
+        // Closed: one tile showing the cover, with the stack badge
+        const { tile, badge } = makeTile(members[0]);
+        tile.classList.add('set-tile');
+        tile.dataset.setId = set.id;
+        tile.setAttribute('aria-label', `set of ${count} images`);
+        const setBadge = document.createElement('div');
+        setBadge.className = 'set-badge';
+        setBadge.appendChild(makeStackIcon());
+        setBadge.appendChild(document.createTextNode(String(count)));
+        tile.appendChild(setBadge);
+        if (memberIds.every((id) => selectedIds.has(id))) { tile.classList.add('selected'); badge.textContent = '✓'; }
+
+        tile.addEventListener('click', () => {
+          if (selectMode) { toggleSetSelection(memberIds, tile, badge); return; }
+          if (phoneQuery.matches) { openSetSheet(set, members); return; }
+          expandedSets.add(set.id);
+          renderGrid(currentImages, targetGrid);
+        });
+        frag.appendChild(tile);
+        return;
+      }
+
+      // Open (desktop): the cover plus every other image, outlined, in place
+      members.forEach((m, i) => {
+        const { tile } = makeTile(m);
+        tile.classList.add('set-open');
+        tile.dataset.setId = set.id;
+        const chip = document.createElement('span');
+        chip.className = 'set-chip' + (i === 0 ? ' cover' : '');
+        chip.textContent = i === 0 ? `cover · 1 of ${count}` : `${i + 1} of ${count}`;
+        tile.appendChild(chip);
+
+        if (i === 0) {
+          tile.appendChild(makeTileButton('collapse', 'top-right', () => {
+            expandedSets.delete(set.id);
+            renderGrid(currentImages, targetGrid);
+          }));
+          tile.appendChild(makeTileButton('ungroup', 'bottom-right', () => ungroupSet(set.id, count)));
+        } else {
+          tile.appendChild(makeTileButton('make cover', 'bottom-left', (btn) => changeCover(set.id, m.id, btn)));
+        }
+        tile.addEventListener('click', () => openViewerAt(m.id));
+        frag.appendChild(tile);
+      });
     });
     targetGrid.appendChild(frag);
     // First layout run — animate tiles in. Deferred one frame so the
@@ -1724,6 +1973,16 @@
     bulkCount.textContent = `${selectedIds.size} selected`;
   }
 
+  // In select mode, tapping a set selects (or unselects) ALL of its images,
+  // so "add tags" / "add to board" apply to the whole set.
+  function toggleSetSelection(memberIds, tile, badge) {
+    const allSelected = memberIds.every((id) => selectedIds.has(id));
+    memberIds.forEach((id) => (allSelected ? selectedIds.delete(id) : selectedIds.add(id)));
+    tile.classList.toggle('selected', !allSelected);
+    badge.textContent = allSelected ? '' : '✓';
+    bulkCount.textContent = `${selectedIds.size} selected`;
+  }
+
   function exitSelectMode() {
     selectMode = false;
     selectedIds.clear();
@@ -1741,6 +2000,8 @@
       return;
     }
     selectMode = true;
+    // Opened sets close while selecting, so each set is one tappable tile
+    if (expandedSets.size > 0) { expandedSets.clear(); renderGrid(currentImages, activeGrid()); }
     document.body.classList.add('select-mode');
     selectModeBtn.classList.add('has-active');
     bulkCount.textContent = '0 selected';
@@ -1854,6 +2115,99 @@
     exitSelectMode();
     await loadImages(currentView === 'board-detail' ? currentBoardId : null);
     await loadBoards();
+  });
+
+  // --- Make set from the selection ---
+  const bulkMakeSetBtn = document.getElementById('bulkMakeSetBtn');
+  bulkMakeSetBtn.addEventListener('click', async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length < 2) { alert('select at least 2 images to make a set'); return; }
+    // An image can only be in one set: catch that here with a clear message
+    const alreadyInSet = ids.filter((id) => findImageById(id)?.set_id);
+    if (alreadyInSet.length > 0) {
+      alert(`${alreadyInSet.length} of the selected images ${alreadyInSet.length === 1 ? 'is' : 'are'} already in a set. unselect ${alreadyInSet.length === 1 ? 'it' : 'them'} (or ungroup that set first) and try again.`);
+      return;
+    }
+    bulkMakeSetBtn.disabled = true;
+    bulkMakeSetBtn.textContent = 'making…';
+    try {
+      await setsAction({ action: 'create', image_ids: ids });
+      exitSelectMode();
+      await refreshCurrentGrid();
+    } catch (err) {
+      alert(`couldn't make the set: ${err.message}`);
+    } finally {
+      bulkMakeSetBtn.disabled = false;
+      bulkMakeSetBtn.textContent = 'make set';
+    }
+  });
+
+  // --- Phone: opened set fills the screen ---
+  const setSheet = document.getElementById('setSheet');
+  const setSheetTitle = document.getElementById('setSheetTitle');
+  const setSheetList = document.getElementById('setSheetList');
+  let sheetSet = null; // { set, members } currently shown in the sheet
+
+  function openSetSheet(set, members) {
+    sheetSet = { set, members };
+    setSheetTitle.textContent = `set · ${members.length} images`;
+    setSheetList.innerHTML = '';
+    members.forEach((m, i) => {
+      const item = document.createElement('figure');
+      item.className = 'set-sheet-item';
+      item.style.margin = '0';
+      const imgEl = document.createElement('img');
+      imgEl.src = m.url;
+      imgEl.alt = m.filename;
+      imgEl.loading = 'lazy';
+      imgEl.addEventListener('click', () => openViewerAt(m.id));
+      item.appendChild(imgEl);
+      const actions = document.createElement('div');
+      actions.className = 'set-sheet-actions';
+      if (i === 0) {
+        const chip = document.createElement('span');
+        chip.className = 'set-sheet-cover-chip';
+        chip.textContent = 'cover';
+        actions.appendChild(chip);
+      } else {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn';
+        btn.textContent = 'make cover';
+        btn.addEventListener('click', async () => {
+          await changeCover(set.id, m.id, btn);
+          // Re-open with the fresh data so the new cover moves to the top
+          const fresh = buildGridItems(currentImages).find((x) => x.type === 'set' && x.set.id === set.id);
+          if (fresh) openSetSheet(fresh.set, fresh.members);
+        });
+        actions.appendChild(btn);
+      }
+      item.appendChild(actions);
+      setSheetList.appendChild(item);
+    });
+    setSheet.classList.add('open');
+  }
+
+  function closeSetSheet() {
+    setSheet.classList.remove('open');
+    sheetSet = null;
+  }
+  document.getElementById('setSheetClose').addEventListener('click', closeSetSheet);
+  // Escape closes the set sheet, unless the image viewer is open on top of it
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && setSheet.classList.contains('open') && !viewerBackdrop.classList.contains('open')) closeSetSheet();
+  });
+  document.getElementById('setSheetUngroup').addEventListener('click', async () => {
+    if (!sheetSet) return;
+    const done = await ungroupSet(sheetSet.set.id, sheetSet.members.length);
+    if (done) closeSetSheet();
+  });
+
+  // If the window is resized across the phone/desktop line, redraw so sets
+  // switch between opening in place (desktop) and full screen (phone)
+  phoneQuery.addEventListener('change', () => {
+    if (phoneQuery.matches) expandedSets.clear(); else closeSetSheet();
+    if (activeGrid().querySelector('.tile')) renderGrid(currentImages, activeGrid());
   });
 
   // How many columns to use at different viewport widths
