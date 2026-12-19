@@ -206,6 +206,29 @@
     text-align: center;
   }
 
+  /* "save as one set" switch: a real checkbox drawn as a switch.
+     Only shown with 2+ images selected, in cloud mode. */
+  .set-toggle {
+    position: relative; display: flex; align-items: center; gap: 10px;
+    padding: 8px 10px; cursor: pointer;
+    background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 6px;
+  }
+  .set-toggle[hidden] { display: none; }
+  .set-toggle:has(input:checked) { border-color: rgba(212,207,196,0.5); }
+  .set-toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+  .set-toggle-text { flex: 1; font-size: 12px; color: var(--text); }
+  .set-toggle-switch {
+    position: relative; flex-shrink: 0; width: 36px; height: 22px; border-radius: 100px;
+    border: 1px solid rgba(255,255,255,0.2); transition: background 0.15s;
+  }
+  .set-toggle-switch::after {
+    content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px;
+    border-radius: 50%; background: var(--text-dim); transition: left 0.15s;
+  }
+  .set-toggle input:checked ~ .set-toggle-switch { background: var(--accent); border-color: var(--accent); }
+  .set-toggle input:checked ~ .set-toggle-switch::after { left: 17px; background: var(--bg); }
+  .set-toggle input:focus-visible ~ .set-toggle-switch { outline: 2px solid var(--accent); outline-offset: 2px; }
+
   #statusMsg.error { color: var(--danger); }
   #statusMsg.success { color: #7acc8f; }
 </style>
@@ -225,6 +248,11 @@
 <footer id="footer" style="display:none;">
   <div class="chip-input" id="tagChipInput"></div>
   <textarea class="notes-input" id="notesInput" placeholder="notes (optional — source context is captured automatically)"></textarea>
+  <label class="set-toggle" id="setRow" hidden>
+    <input type="checkbox" id="asSetInput" />
+    <span class="set-toggle-text">save as one set</span>
+    <span class="set-toggle-switch" aria-hidden="true"></span>
+  </label>
   <div class="footer-row">
     <span class="selected-count" id="selectedCount">0 selected</span>
     <button class="save-btn" id="saveBtn" disabled>save</button>

@@ -37,7 +37,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
       const tabId = tabs[0]?.id;
       const results = await saveMultipleImages(message.images, tabId);
-      sendResponse({ success: true, results });
+      // If the popup's "save as one set" switch was on, group what was saved
+      const set = message.asSet ? await groupSavedImagesAsSet(results) : null;
+      sendResponse({ success: true, results, set });
     });
     return true;
   }
@@ -136,6 +138,42 @@ async function saveImageFromUrl({ imageUrl, pageUrl, pageTitle, tags, notes, rec
   const data = await res.json();
   if (data.error) throw new Error(data.error);
   return { ...data, usedFallback };
+}
+
+// Groups images that were just saved into one set, via Field's /api/sets.
+// The images are already saved before this runs, so if grouping fails
+// nothing is lost: they stay as separate images and can be grouped later
+// with "make set" in Field. Only works in cloud mode (the local version
+// of Field doesn't have sets yet).
+async function groupSavedImagesAsSet(results) {
+  const ids = results
+    .filter((r) => r.success)
+    .map((r) => r.result?.uploaded?.[0]?.id)
+    .filter(Boolean);
+  if (ids.length < 2) return { error: "fewer than 2 images saved" };
+
+  const { mode, moodboardUrl, apiKey, accessClientId, accessClientSecret } = await chrome.storage.local.get([
+    "mode", "moodboardUrl", "apiKey", "accessClientId", "accessClientSecret",
+  ]);
+  if (mode === "local") return { error: "sets need the cloud version of Field" };
+
+  try {
+    const res = await fetch(moodboardUrl.replace(/\/$/, "") + "/api/sets", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "CF-Access-Client-Id": accessClientId,
+        "CF-Access-Client-Secret": accessClientSecret,
+      },
+      body: JSON.stringify({ action: "create", image_ids: ids }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error) return { error: data.error || `request failed (${res.status})` };
+    return { id: data.id };
+  } catch (err) {
+    return { error: err.message };
+  }
 }
 
 // Captures the visible area of a tab and crops it to the given rect.

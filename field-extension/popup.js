@@ -19,6 +19,11 @@ let pageImages = [];            // full list of images found on the page
 let pageUrl = '';
 let pageTitle = '';
 let tagChips = [];              // current tag list managed by the chip input
+let isCloudMode = true;         // sets only exist in the Cloudflare version for now
+
+const setRow = document.getElementById('setRow');
+const asSetInput = document.getElementById('asSetInput');
+asSetInput.addEventListener('change', updateFooter);
 
 // --- Settings button ---
 settingsBtn.addEventListener('click', () => {
@@ -34,6 +39,7 @@ settingsBtn.addEventListener('click', () => {
 async function checkConfig() {
   const { mode, moodboardUrl, apiKey } = await chrome.storage.local.get(['mode', 'moodboardUrl', 'apiKey']);
   const effectiveMode = mode === 'local' ? 'local' : 'cloud';
+  isCloudMode = effectiveMode === 'cloud';
   const configured = effectiveMode === 'local'
     ? Boolean(moodboardUrl)
     : Boolean(moodboardUrl && apiKey);
@@ -126,6 +132,15 @@ function updateFooter() {
   const count = selectedImages.size;
   selectedCountEl.textContent = `${count} selected`;
   saveBtn.disabled = count === 0;
+  // "save as one set" appears once 2+ images are picked (cloud mode only).
+  // It starts off, so picking several images still saves them separately
+  // unless you turn it on.
+  setRow.hidden = !(isCloudMode && count >= 2);
+  saveBtn.textContent = asSetWanted() ? 'save set' : 'save';
+}
+
+function asSetWanted() {
+  return isCloudMode && selectedImages.size >= 2 && asSetInput.checked;
 }
 
 // --- Chip tag input (same logic as the main app) ---
@@ -211,19 +226,29 @@ saveBtn.addEventListener('click', async () => {
     rect: imageRects[src] || null,
   }));
 
+  const saveAsSet = asSetWanted();
   const response = await chrome.runtime.sendMessage({
     type: 'save-images',
     images: imagesToSave,
+    asSet: saveAsSet,
   });
 
   if (response.success) {
     const failed = response.results.filter((r) => !r.success);
     const usedFallback = response.results.filter((r) => r.usedFallback);
     if (failed.length === 0) {
-      statusMsg.className = 'success';
-      statusMsg.textContent = usedFallback.length > 0
-        ? `saved ✓ (${usedFallback.length} via screenshot)`
-        : 'saved! ✓';
+      // Images saved fine; check whether grouping them (if asked) worked too
+      if (saveAsSet && response.set?.error) {
+        statusMsg.className = 'error';
+        statusMsg.textContent = `saved, but not grouped: ${response.set.error}. use "make set" in Field.`;
+      } else {
+        statusMsg.className = 'success';
+        const what = saveAsSet ? 'set saved' : 'saved';
+        statusMsg.textContent = usedFallback.length > 0
+          ? `${what} ✓ (${usedFallback.length} via screenshot)`
+          : `${what}! ✓`;
+      }
+      asSetInput.checked = false;
       selectedImages.clear();
       document.querySelectorAll('.img-tile.selected').forEach((t) => t.classList.remove('selected'));
       document.getElementById('notesInput').value = '';
